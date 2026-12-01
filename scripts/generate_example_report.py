@@ -38,15 +38,20 @@ def main():
     GB = est.GB
     frames = 362
     aspect = 768 / 1152
-    canvases = est.candidate_canvases(aspect, 2.0, min_mp=0.75)
+    canvases = est.candidate_canvases(aspect, 2.0, min_mp=0.2)
+    # the second offload probe is a 4% step, between two grid points
+    if (832, 1248) not in canvases:
+        canvases.append((832, 1248))
+        canvases.sort(key=lambda wh: wh[0] * wh[1])
 
-    def probe(w, h, seq, step, kind="ladder"):
+    def probe(w, h, seq, step, kind="ladder", status="ok"):
         p = est.Probe(w, h, frames, seq, kind=kind)
-        p.status = "ok"
+        p.status = status
         p.step_times = [step, step]
         p.first_step = step + 1
+        p.single_step = step if status == "offloaded" else None
         p.evals = 1
-        p.device_peak_bytes = {736: 11.3, 768: 13.5}.get(w, 13.5) * GB
+        p.device_peak_bytes = {736: 11.3, 768: 13.5}.get(w, 15.9 if status == "offloaded" else 13.5) * GB
         p.act_bytes = 0.1 * GB
         p.aimdo_bytes = 9.4 * GB
         p.headroom_bytes = 11.5 * GB
@@ -62,6 +67,10 @@ def main():
         probe(288, 416, 15178, 4, "scout"),
         probe(736, 1088, 86998, 47),
         probe(768, 1152, 95854, 56),
+        # allow_offload: the two sizes still under the safety ceiling. 832x1216 is the real 22 min run;
+        # 832x1248 is the next small step (about 4% more), a bit slower.
+        probe(832, 1216, summary.seq_len(832, 1216, frames), 165, "offload", "offloaded"),
+        probe(832, 1248, summary.seq_len(832, 1248, frames), 185, "offload", "offloaded"),
     ]
     # activation theory matched to the user's stop at 832x1216 (12.6 GB activations vs 12.4 GB budget at 95%)
     s832 = summary.seq_len(832, 1216, frames)
@@ -72,18 +81,18 @@ def main():
     attn = [(15178, 1), (30000, 6), (86998, 35), (119000, 65), (212494, 120)]
     dims = (50, 24, 128, 2048, 8192)
     total_vram = 15.9 * GB
-    measured = probes[1:]
+    measured = [p for p in probes if p.kind != "scout"]
     predictions = []
     for wh in canvases:
         s = summary.seq_len(wh[0], wh[1], frames)
         near = next((pr for pr in measured if pr.width == wh[0] and pr.height == wh[1]), None)
         is_measured = near is not None
-        p = cm.predict(wh[0], wh[1], frames, s, offload=not is_measured)
+        p = cm.predict(wh[0], wh[1], frames, s, offload=not is_measured or near.status == "offloaded")
+        if is_measured:
+            p["too_big"] = False
         p["fits_memory"] = cm.fits_memory(s)
         p["vram_measured"] = p["ram_measured"] = False
         p["ram_limited"] = False
-        if not p["fits_memory"] and not is_measured:
-            p["confidence"] = "high" if s <= cm.max_probe_seq * 1.05 else "medium"
         if is_measured:
             p.update(
                 vram_bytes=near.device_peak_bytes,
@@ -91,7 +100,7 @@ def main():
                 ram_bytes=max(0.0, near.ram_avail_start - near.ram_avail_min),
                 ram_measured=True,
                 confidence="measured",
-                offload=False,
+                offload=near.status == "offloaded",
             )
         else:
             vram = total_vram if p["offload"] else min(p["vram_need_bytes"], total_vram)
@@ -112,6 +121,9 @@ def main():
         "scout 288x416: step 4 s",
         "736x1088: predicted step 50 s, measured 47 s",
         "768x1152: predicted step 57 s, measured 56 s",
+        "allow_offload: probing above the memory guard (spills into system RAM)",
+        "832x1216: offloaded probe, predicted step 3 min, measured 3 min (spill ≈0.8 GB)",
+        "832x1248: offloaded probe, predicted step 3 min, measured 3 min (spill ≈1.1 GB)",
     ]
     info = {
         "model_name": "Sulphur3_10ErosMax_SingularityV2_TriPRISM_TurboFusion_realism_int8_convrot.safetensors",
@@ -152,7 +164,7 @@ def main():
     }
     report = nd.MiniMaxH3ResolutionBenchmark._report(
         info, summary, cm, probes, predictions, frames, 15.1, aspect, 8, "lcm", "1 -> 0", 1.0, False,
-        attn, dims, ladder, stop, 240, (0.75, 2.0), guard,
+        attn, dims, ladder, stop, 240, (0.2, 2.0), guard,
     )
     out = os.path.join(ROOT, "docs", "example_benchmark_report.md")
     os.makedirs(os.path.dirname(out), exist_ok=True)

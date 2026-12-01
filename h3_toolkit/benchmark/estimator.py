@@ -203,6 +203,21 @@ OFFLOAD_RAMP_BYTES = 0.5 * GB  # overflow at which the whole working set is cons
 DEFAULT_LAYERS = 50
 DEFAULT_BANDWIDTH = 10 * GB  # bytes/s, used when the host -> GPU bandwidth was not measured
 
+# Only the WEIGHTS can be offloaded to RAM (paged / streamed block by block). The activations of a forward are torch
+# tensors that must be allocated in VRAM, some in one piece (several GB at large sizes): a size whose activations do not
+# fit next to the blocks being computed fails with an out-of-memory error, however much RAM is free.
+MIN_WORKING_BLOCKS = 2        # weight blocks that stay on the GPU while one is computed and the next is prefetched
+VRAM_SLACK_BYTES = 0.7 * GB   # cast buffers, CUDA context growth, allocator rounding
+
+
+def activation_ceiling_bytes(vram_capacity, model_bytes, layers=None):
+    """Largest activation peak one forward can have on this GPU, every weight but the working blocks offloaded."""
+    if not vram_capacity:
+        return None
+    layers = layers or DEFAULT_LAYERS
+    block = model_bytes / layers if model_bytes else 0.5 * GB
+    return max(0.0, vram_capacity - MIN_WORKING_BLOCKS * block - VRAM_SLACK_BYTES)
+
 
 def extrapolate_power(points, s, default_exp=1.5, min_exp=1.0, max_exp=2.0):
     """Predict y(s) from measured [(S, y)], using the growth exponent between the two largest points.
@@ -325,6 +340,7 @@ class CostModel:
         self.vram_capacity = vram_capacity or None
         self.resident_weights = resident_weights or 0.0
         self.layers = layers or DEFAULT_LAYERS
+        self.activation_ceiling = activation_ceiling_bytes(self.vram_capacity, self.model_bytes, self.layers)
         self.max_probe_seq = max(p.seq_len for p in ok)
 
         calib = [p for p in ok if p.overhead is not None]
@@ -409,10 +425,19 @@ class CostModel:
             extrap *= ACT_SAFETY
         return max(extrap, 0.7 * theory)
 
+    def activations_fit_vram(self, seq_len):
+        """False when the benchmark must not run this size: the activations exceed the safety ceiling, or a probe
+        already ran out of memory. A real generation can still go further by offloading, so the time stays estimated."""
+        if self.hard_oom_seq_len is not None and seq_len >= self.hard_oom_seq_len:
+            return False
+        return self.activation_ceiling is None or self.activation_bytes(seq_len) <= self.activation_ceiling
+
     def fits_memory(self, seq_len):
         if self.oom_seq_len is not None and seq_len >= self.oom_seq_len:
             return False
         budget = self.activation_budget if self.activation_budget is not None else self.usable_vram * 0.92
+        if self.activation_ceiling is not None:
+            budget = min(budget, self.activation_ceiling)
         return self.activation_bytes(seq_len) <= budget
 
     def stream_seconds(self, seq_len):
@@ -428,11 +453,11 @@ class CostModel:
         return self.resident_weights + self.activation_bytes(seq_len)
 
     def offload_bytes(self, seq_len):
-        """VRAM the forward needs beyond what the GPU has: it spills into system RAM (0 if it fits or if unknown)."""
+        """Weights that no longer fit next to the activations and are offloaded to system RAM (0 if everything fits
+        or if the free VRAM is unknown). Still computed above the safety ceiling: the benchmark does not run those
+        sizes, but their time is estimated from the offload probes."""
         if not self.vram_capacity:
             return 0.0
-        if self.hard_oom_seq_len is not None and seq_len >= self.hard_oom_seq_len:
-            return 0.0  # a real out-of-memory is not a slow run
         return max(0.0, self.vram_need_bytes(seq_len) - self.vram_capacity)
 
     def offload_seconds(self, seq_len):
@@ -488,6 +513,7 @@ class CostModel:
             "attention_share": (attn / self.compute_fit(seq_len)) if attn else None,
             "activation_gb": self.activation_bytes(seq_len) / GB,
             "fits_memory": self.fits_memory(seq_len),
+            "too_big": not self.activations_fit_vram(seq_len),
             "vram_need_bytes": self.vram_need_bytes(seq_len),
             "offload": offload_bytes > 0,
             "offload_bytes": offload_bytes,
@@ -501,6 +527,74 @@ class CostModel:
 
 DEFAULT_MP_GRID = (0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2,
                    1.35, 1.5, 1.65, 1.8, 2.0, 2.25, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0)
+# Relative step used to split the gap when the next resolution does not fit the GPU. Not a megapixel threshold:
+# the gap is wherever this hardware stops (0.4 MP on a small GPU, well above 1 MP on a large one).
+NEAR_LIMIT_STEP = 0.04
+# After the two calibration probes, a size below this share of the safety budget is still easy: the next probe
+# skips ahead, up to COMFORT_FRACTION of the budget and never more than SKIP_MAX_GROWTH times the current size.
+SKIP_BELOW_FRACTION = 0.40
+COMFORT_FRACTION = 0.45
+SKIP_MAX_GROWTH = 2.5
+
+
+def denser_canvases(aspect, lo_mp, hi_mp, step=NEAR_LIMIT_STEP):
+    """32-aligned canvases strictly between lo_mp and hi_mp, about `step` apart (relative)."""
+    if hi_mp <= lo_mp * 1.02:
+        return []
+    out, seen = [], set()
+    mp = lo_mp * (1.0 + step)
+    while mp < hi_mp - 1e-9:
+        wh = canvas_for_megapixels(mp, aspect)
+        area = wh[0] * wh[1] / 1e6
+        if wh not in seen and lo_mp * 1.02 < area < hi_mp * 0.995:
+            seen.add(wh)
+            out.append(wh)
+        mp *= (1.0 + step)
+        if len(out) > 12:
+            break
+    return out
+
+
+def climb_target_mp(current_mp, used_fraction, growth, calibrated, fitting_mp):
+    """Megapixels to aim at for the next probe.
+
+    fitting_mp: resolutions that fit this GPU, in any order. used_fraction is the last probe's predicted
+    activations divided by the safety budget (0 = plenty of room, 1 = at the limit).
+
+    Before the two multi-step calibration probes the step stays modest: the estimate is not trusted yet.
+    After that, a GPU far under its budget skips the easy resolutions. Close to the budget the step shrinks
+    to the next canvas, wherever that budget falls.
+    """
+    fitting = sorted(mp for mp in fitting_mp if mp > current_mp * 1.02)
+    if not fitting:
+        return None
+    used = min(1.0, max(0.0, used_fraction))
+    if not calibrated:
+        target = current_mp * min(growth, 1.35)
+    elif used < SKIP_BELOW_FRACTION:
+        comfort = fitting[-1] if used <= 0.05 else current_mp * (COMFORT_FRACTION / used)
+        target = min(comfort, current_mp * SKIP_MAX_GROWTH)
+    elif used < 0.70:
+        target = current_mp * min(growth, 1.35)
+    elif used < 0.85:
+        target = current_mp * 1.15
+    else:
+        target = current_mp * (1.0 + NEAR_LIMIT_STEP)
+    under = [mp for mp in fitting if mp <= target * 1.05]
+    pool = under or fitting[:1]
+    return min(pool, key=lambda mp: abs(math.log(mp / target)))
+
+
+def first_intermediate(aspect, lo_mp, hi_mp, feasible, step=NEAR_LIMIT_STEP):
+    """First canvas between lo_mp and hi_mp for which feasible(width, height) is true, or None.
+
+    Called when the resolution that follows a probe does not fit this GPU: the intermediates are tried in order,
+    so the ladder takes one small step instead of jumping to a size the hardware cannot run.
+    """
+    for width, height in denser_canvases(aspect, lo_mp, hi_mp, step):
+        if feasible(width, height):
+            return width, height
+    return None
 
 
 def candidate_canvases(aspect, max_mp, min_mp=0.2, grid=DEFAULT_MP_GRID):

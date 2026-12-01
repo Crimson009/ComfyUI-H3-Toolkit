@@ -37,7 +37,7 @@ MIN_SCOUT_MP = 0.03
 MAX_PROBES = 12
 CLIFF_RATIO = 1.75
 OFFLOAD_PROBES = 2            # allow_offload: at most this many single-step probes above the memory guard
-OFFLOAD_SECOND_GROWTH = 1.25  # allow_offload: the second probe has at least this many times more tokens than the first
+OFFLOAD_NEXT_STEP = 1.03      # allow_offload: the second probe is the next canvas, not a big jump past the ceiling
 OFFLOAD_BAR_MAX = 40  # longest bar drawn for a size that offloads to RAM
 SPILL_NOTE_GB = 0.5  # GPU memory moved into system RAM during a probe, from this size, is reported as a spill
 
@@ -366,14 +366,15 @@ class MiniMaxH3ResolutionBenchmark:
                 "ref_image_scaling": (["auto", "match", "fixed"], {"default": "auto",
                                       "tooltip": "How reference images scale with the canvas: 'match' (ref_image_size=match), 'fixed' (ref_image_size=max), or auto-detect."}),
                 "max_vram_pct": ("INT", {"default": 95, "min": 50, "max": 95, "step": 1,
-                                 "tooltip": "Memory safety limit. A size is never probed if its activations are predicted to push "
-                                            "VRAM use above this share (weights that must stay resident included), so the "
-                                            "benchmark stops before an out-of-memory crash. Lower it if ComfyUI still runs out of memory."}),
-                "allow_offload": ("BOOLEAN", {"default": False,
-                                  "tooltip": "When the memory limit is reached, still run up to 2 single-step probes above it if they "
-                                             "would only spill into system RAM (enough free RAM, time left in the budget). Gives real "
-                                             "offloading timings instead of an estimate. RISK: it works only with the NVIDIA Sysmem "
-                                             "Fallback Policy enabled; otherwise the probe runs out of memory and may crash ComfyUI."}),
+                                 "tooltip": "How far the benchmark may climb (50-95). A resolution is not run when its predicted "
+                                            "activations, plus the weights that must stay on the GPU, would pass this percentage of "
+                                            "your VRAM. Lower it to stop sooner. It does not cap the VRAM of a probe that does run."}),
+                "allow_offload": ("BOOLEAN", {"default": True,
+                                  "tooltip": "When the memory limit is reached, still run up to 2 single-step probes above it, where "
+                                             "weights are offloaded to system RAM (enough free RAM, time left in the budget, and the "
+                                             "activations predicted to fit in VRAM). Gives real offloading timings instead of an "
+                                             "estimate. RISK: the activation estimate can be wrong; an out-of-memory error during "
+                                             "such a probe may crash ComfyUI."}),
             },
             "optional": {
                 "negative": ("CONDITIONING", {"tooltip": "Negative conditioning (only used when cfg != 1). Defaults to the positive, same cost."}),
@@ -393,7 +394,7 @@ class MiniMaxH3ResolutionBenchmark:
 
     def run(self, model, positive, latent, sampler, sigmas, target_duration_s, cfg, min_mp, max_mp,
             precision, step_max_duration, benchmark_max_duration, ref_image_scaling, max_vram_pct=95,
-            allow_offload=False, negative=None, vae=None):
+            allow_offload=True, negative=None, vae=None):
         t_start = time.perf_counter()
         if min_mp > max_mp:
             min_mp, max_mp = max_mp, min_mp
@@ -462,7 +463,10 @@ class MiniMaxH3ResolutionBenchmark:
 
         pbar = comfy.utils.ProgressBar(MAX_PROBES + 1)
         runner = _ProbeRunner(model, positive, negative, cfg, sampler, sigmas, seed, orig_frames)
-        runner.headroom_cap = total_vram * max_vram_pct / 100.0 if total_vram else 0.0
+        # Headroom asked from dynamic VRAM: up to all the free VRAM (weights are then streamed). Not capped by
+        # max_vram_pct, which only decides the sizes that are run: a lower cap lets weights stay next to the
+        # activations, and a probe that fits at 95% runs out of memory at 85%.
+        runner.headroom_cap = vram_capacity or 0.0
         probes = []
         ladder_log = []
         state = {"cost": None, "attention": None, "decode_rate": None, "evals": 2.0 if cfg != 1.0 else 1.0}
@@ -576,7 +580,18 @@ class MiniMaxH3ResolutionBenchmark:
         oom_mp = None
         while True:
             if len(probes) >= MAX_PROBES:
-                stop_reason = "probe count limit"
+                # the fine steps near the limit can use up the cap right at the budget: still report the memory
+                # guard, so the offload probes get to run
+                pending = [wh for wh in canvases if seq(wh) > current.seq_len * 1.03 and not cost.fits_memory(seq(wh))]
+                if pending:
+                    wh = pending[0]
+                    stop_reason = ("memory guard: {}x{} is predicted to need {:.1f} GB of activations, above the {:.1f} GB "
+                                   "safe budget ({:g}% of {:.0f} GB VRAM, {:.1f} GB kept resident). Stopped before an "
+                                   "out-of-memory crash.").format(
+                                       wh[0], wh[1], cost.activation_bytes(seq(wh)) / est.GB, act_budget / est.GB,
+                                       max_vram_pct, total_vram / est.GB, resident_min / est.GB)
+                else:
+                    stop_reason = "probe count limit"
                 break
             tested = {(p.width, p.height) for p in probes}
             bigger = [wh for wh in canvases if seq(wh) > current.seq_len * 1.03 and wh not in tested
@@ -592,8 +607,34 @@ class MiniMaxH3ResolutionBenchmark:
             target_mp = current.megapixels * growth
             if oom_mp is not None:
                 target_mp = min(target_mp, math.sqrt(current.megapixels * oom_mp))
-            # memory guard: only sizes whose predicted activations fit the safety budget are eligible
-            safe = [wh for wh in bigger if cost.fits_memory(seq(wh))]
+            # After every probe: the following grid resolution is checked against this GPU. If it fits, the climb
+            # continues. If it does not, one intermediate resolution between the two is tried (about +4%), wherever
+            # the limit falls. Nothing here is tied to a fixed megapixel count.
+            following = bigger[0]
+
+            def fits_gpu(wh):
+                if cost.oom_seq_len is not None and seq(wh) >= cost.oom_seq_len:
+                    return False
+                return cost.fits_memory(seq(wh))
+
+            safe = [wh for wh in bigger if fits_gpu(wh)]
+            if not fits_gpu(following):
+                gap = est.first_intermediate(
+                    aspect, current.megapixels, following[0] * following[1] / 1e6,
+                    lambda w, h: (w, h) not in tested and seq((w, h)) > current.seq_len * 1.03 and fits_gpu((w, h)))
+                safe = [gap] if gap is not None else []
+                if safe:
+                    target_mp = safe[0][0] * safe[0][1] / 1e6
+            elif act_budget not in (0.0, float("inf")):
+                # The two first probes run several steps and calibrate the estimate. Only then does a large
+                # margin allow skipping resolutions. The predicted activations are used, never the raw measured
+                # ones: those read near zero with dynamic VRAM and would force a step on every grid point.
+                used = cost.activation_bytes(current.seq_len) / act_budget
+                aimed = est.climb_target_mp(
+                    current.megapixels, used, growth, not multi_step_needed(),
+                    [wh[0] * wh[1] / 1e6 for wh in safe])
+                if aimed is not None:
+                    target_mp = aimed
             if not safe:
                 wh = bigger[0]
                 stop_reason = ("memory guard: {}x{} is predicted to need {:.1f} GB of activations, above the {:.1f} GB "
@@ -602,11 +643,6 @@ class MiniMaxH3ResolutionBenchmark:
                                    wh[0], wh[1], cost.activation_bytes(seq(wh)) / est.GB, act_budget / est.GB,
                                    max_vram_pct, total_vram / est.GB, resident_min / est.GB)
                 break
-            # close to the budget, climb in small steps so each prediction is only a short extrapolation
-            current_act = current.act_bytes
-            gentle = [wh for wh in safe if cost.activation_bytes(seq(wh)) <= 0.5 * act_budget
-                      or (current_act and cost.activation_bytes(seq(wh)) <= 1.35 * current_act)]
-            safe = gentle or safe[:1]
 
             # RAM guard: a probe starts from the same free RAM (the model is unloaded first), and the RAM drop of a
             # probe is checked against the reserve (see ram_model)
@@ -677,16 +713,35 @@ class MiniMaxH3ResolutionBenchmark:
         # compute fit (their time includes the spill penalty).
         if allow_offload and stop_reason and stop_reason.startswith("memory guard"):
             last_seq = max(p.seq_len for p in probes if p.status == "ok")
+            last_mp = max(p.megapixels for p in probes if p.status == "ok")
+            # the same small steps as the end of the ladder, so the second probe stays near the first instead of
+            # jumping to +25% tokens (that jump is what crosses the ceiling and runs out of memory)
+            pool, pool_seen = list(canvases), set(canvases)
+            for wh in est.denser_canvases(aspect, last_mp, max_mp):
+                if wh not in pool_seen:
+                    pool.append(wh)
+                    pool_seen.add(wh)
+            pool.sort(key=lambda wh: wh[0] * wh[1])
             ladder_log.append("allow_offload: probing above the memory guard (spills into system RAM)")
             while sum(1 for p in probes if p.status == "offloaded") < OFFLOAD_PROBES:
                 tested = {(p.width, p.height) for p in probes}
                 done = [p for p in probes if p.status == "offloaded"]
-                cands = [wh for wh in canvases if wh not in tested and seq(wh) > last_seq * 1.03
-                         and not cost.fits_memory(seq(wh)) and cost.offload_bytes(seq(wh)) > 0]
+                cands = [wh for wh in pool if wh not in tested and seq(wh) > last_seq * 1.03
+                         and not cost.fits_memory(seq(wh))]
                 if done:
-                    # second point: a clearly larger spill, to see how the penalty grows
-                    cands = [wh for wh in cands if seq(wh) >= done[0].seq_len * OFFLOAD_SECOND_GROWTH]
-                    cands.sort(key=lambda wh: abs(math.log(seq(wh) / (done[0].seq_len * 1.35))))
+                    # the next small step above the first probe, still under the safety ceiling
+                    cands = [wh for wh in cands if seq(wh) >= done[0].seq_len * OFFLOAD_NEXT_STEP]
+                    cands.sort(key=lambda wh: seq(wh))
+                # only weights can be offloaded: a size whose activations exceed the GPU would crash, never run it
+                runnable = [wh for wh in cands if cost.activations_fit_vram(seq(wh)) and cost.offload_bytes(seq(wh)) > 0]
+                if cands and not runnable:
+                    wh = min(cands, key=lambda c: seq(c))
+                    ladder_log.append("allow_offload: {}x{} skipped, its activations (≈{:.1f} GB) exceed the ≈{:.1f} GB "
+                                      "the GPU can give them: only weights can be offloaded to RAM, it would run out "
+                                      "of memory".format(wh[0], wh[1], cost.activation_bytes(seq(wh)) / est.GB,
+                                                         (cost.activation_ceiling or 0.0) / est.GB))
+                    break
+                cands = runnable
                 if not cands:
                     ladder_log.append("allow_offload: no further size to probe")
                     break
@@ -714,9 +769,8 @@ class MiniMaxH3ResolutionBenchmark:
                 probes.append(probe)
                 pbar.update(1)
                 if probe.status != "ok":
-                    ladder_log.append("{}x{}: offload probe {} ({}): offloading is not available here (is the NVIDIA "
-                                      "Sysmem Fallback Policy disabled?)".format(
-                                          probe.width, probe.height, probe.status, probe.error))
+                    ladder_log.append("{}x{}: offload probe {} ({}): its activations did not fit in VRAM".format(
+                        probe.width, probe.height, probe.status, probe.error))
                     cost = build_cost()
                     break
                 probe.status = "offloaded"
@@ -750,6 +804,8 @@ class MiniMaxH3ResolutionBenchmark:
             # activations exceed the VRAM the GPU has is predicted to offload into system RAM (slower).
             # (except a real offloaded probe: it did spill, and the model is calibrated on it)
             p = cost.predict(wh[0], wh[1], frames, s, offload=not is_measured or near.status == "offloaded")
+            if is_measured:
+                p["too_big"] = False  # it ran
             # memory per size: what the probe showed when it was run, otherwise an estimate. VRAM estimate = weights
             # kept resident + theoretical activations (matches the measured peak where VRAM is tight), capped at what
             # the hardware has: the rest is offloaded to RAM, which is added to the RAM estimate. RAM estimate
@@ -793,7 +849,8 @@ class MiniMaxH3ResolutionBenchmark:
                  "resident_weights_bytes": resident_min, "max_vram_pct": max_vram_pct, "total_vram_bytes": total_vram,
                  "dynamic_vram": bool(info.get("dynamic_vram")),
                  "ram_reserve_bytes": ram_reserve, "ram_available_start_bytes": info.get("ram_free"),
-                 "ram_limit_tokens": ram_seq_limit, "vram_capacity_bytes": vram_capacity}
+                 "ram_limit_tokens": ram_seq_limit, "vram_capacity_bytes": vram_capacity,
+                 "activation_ceiling_bytes": cost.activation_ceiling}
 
         report = self._report(info, summary, cost, probes, predictions, frames, duration, aspect, steps,
                               sampler_label, sigma_label, cfg, vae is not None, attn_points,
@@ -894,14 +951,23 @@ class MiniMaxH3ResolutionBenchmark:
         L.append("| Resolution | MP | Time | Speed | VRAM | RAM | Status |")
         L.append("|---|---:|---:|---|---:|---:|---|")
         # bar scale from the sizes that stay in VRAM: offloaded sizes can take hours and would flatten every other bar
-        top = max([p["total_s"] for p in predictions if not p.get("offload")]
+        top = max([p["total_s"] for p in predictions if not p.get("offload") and not p.get("too_big")]
                   or [p["total_s"] for p in predictions] or [1.0])
         spilled = {(p.width, p.height) for p in probes
                    if p.status == "ok" and p.shared_spill_bytes and p.shared_spill_bytes >= SPILL_NOTE_GB * est.GB}
         for p in predictions:
             vram_txt = mem_cell(p.get("vram_bytes"), p.get("vram_measured"))
             ram_txt = mem_cell(p.get("ram_bytes"), p.get("ram_measured"))
-            if p.get("offload"):
+            if p.get("too_big") and not p.get("ram_limited"):
+                # safety stop only: a real generation can go further by offloading, so the time, VRAM and RAM stay
+                # estimated from the offload probes (or from the calibrated model when none ran)
+                n_bar = max(1, min(OFFLOAD_BAR_MAX, int(round(22 * p["total_s"] / top))))
+                bar = "░" * n_bar
+                time_txt = "≈" + _fmt_s(p["total_s"])
+                if p.get("offload"):
+                    vram_txt += " (full)"
+                status = "not run (safety), ≈{:.1f} GB offloaded to RAM".format(p["offload_bytes"] / est.GB)
+            elif p.get("offload"):
                 n_bar = max(1, min(OFFLOAD_BAR_MAX, int(round(22 * p["total_s"] / top))))
                 if p["confidence"] == "measured":
                     bar = "█" * n_bar
@@ -948,8 +1014,8 @@ class MiniMaxH3ResolutionBenchmark:
                          sum(1 for p in probes if p.status == "offloaded")))
         elif any(p.kind == "offload" for p in probes):
             L.append("")
-            L.append("`allow_offload` was on, but the probe above the limit failed: offloading is not available on this "
-                     "system (see the Ladder lines).")
+            L.append("`allow_offload` was on, but the probe above the limit ran out of memory: its activations did not "
+                     "fit in VRAM (see the Ladder lines).")
 
         # 5. What to know
         L.append("")
@@ -973,7 +1039,7 @@ class MiniMaxH3ResolutionBenchmark:
                      "(GB).".format(max(headrooms) / est.GB + 0.5))
         if any(p["fits_memory"] and p["stream_bound"] for p in predictions):
             L.append("- Some sizes are slowed by weight transfers from RAM: faster RAM, or a smaller quant, helps.")
-        offloaded = [p for p in predictions if p.get("offload") and p["confidence"] != "measured"]
+        offloaded = [p for p in predictions if p.get("offload") and not p.get("too_big") and p["confidence"] != "measured"]
         real_offload = [p for p in probes if p.status == "offloaded"]
         if offloaded:
             first = offloaded[0]
@@ -984,14 +1050,25 @@ class MiniMaxH3ResolutionBenchmark:
                 basis = ("This part of the model is calibrated on one real case, not measured here, so treat these "
                          "times as an order of magnitude (set `allow_offload` to measure it).")
             L.append("- {} sizes need more than the ≈{} of VRAM your GPU has free (first: {}, ≈{} needed): the "
-                     "overflow is offloaded to RAM, and the times shown include a large slowdown (≈{} extra per step "
-                     "at {}). {} It only works if the NVIDIA *Sysmem Fallback Policy* is enabled; otherwise these "
-                     "sizes run out of memory. They are not run by the benchmark.".format(
+                     "weights that no longer fit next to the activations are offloaded to RAM, and the times shown "
+                     "include a large slowdown (≈{} extra per step at {}). {} They are not run by the benchmark.".format(
                          len(offloaded), gb(guard.get("vram_capacity_bytes")), size_of(first),
                          gb(first["vram_need_bytes"]), _fmt_s(first["offload_step_s"]), size_of(first), basis))
         elif real_offload:
-            L.append("- {} offloaded probe(s) ran above the memory guard (`measured, offloaded to RAM`): they spill into "
-                     "system RAM, which is much slower.".format(len(real_offload)))
+            L.append("- {} offloaded probe(s) ran above the memory guard (`measured, offloaded to RAM`): their weights "
+                     "are streamed from system RAM, which is much slower.".format(len(real_offload)))
+        too_big = [p for p in predictions if p.get("too_big")]
+        if too_big:
+            if real_offload:
+                how = ("extrapolated from the {} offloaded probe(s) run near the limit. Close sizes are the most "
+                       "reliable".format(len(real_offload)))
+            else:
+                how = ("an order of magnitude from the offloading model. Set `allow_offload` to calibrate it on 2 "
+                       "probes near the limit")
+            L.append("- From {} the benchmark stops on purpose (activations ≈{:.1f} GB, above the ≈{} safety ceiling) "
+                     "so a probe cannot crash ComfyUI. The time, VRAM and RAM are still shown (`not run (safety)`): "
+                     "{}. A real generation can go further by offloading.".format(
+                         size_of(too_big[0]), too_big[0]["activation_gb"], gb(cost.activation_ceiling), how))
         if spilled:
             sizes_txt = ""
             if info.get("model_bytes") and info.get("vram_total"):

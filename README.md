@@ -20,7 +20,6 @@ ComfyUI under **Workflow > Browse Templates > ComfyUI-H3-Toolkit**, or drag a `.
 | Workflow | What it shows |
 |---|---|
 | `H3_Toolkit_audio_enhance_compare` | Load a clip and compare the original, the **Light** result and the **AI** result side by side. Needs no model. |
-| `H3_Toolkit_hardware_info` | The **Hardware Info** node on its own. Needs no model. |
 | `H3_Toolkit_resolution_benchmark` | A MiniMax H3 setup (model, LoRA, text encoder, prompt, sampler, scheduler) feeding the **Resolution Benchmark**. |
 | `H3_Toolkit_generation_with_audio_enhance` | A complete MiniMax H3 generation with **Audio Enhance (Light)** between `VAE Decode Audio` and `Create Video`. |
 
@@ -236,8 +235,10 @@ Output: `hardware_info` (text).
 2. **Attention timing.** The exact attention kernel of the H3 DiT (sage, flash, SDPA or xformers, whatever
    ComfyUI selected) is timed at every sequence length in your range. Attention grows quadratically with the
    resolution, so this is what makes high-resolution predictions reliable.
-3. **Ladder.** Real probes climb from `min_mp` towards `max_mp`. Each size is chosen from the measurements so far.
-   Only the first two probes run several steps; later ones run a single step.
+3. **Ladder.** Real probes climb from `min_mp` towards `max_mp`. The first two run several steps and calibrate the
+   estimate. After that, a GPU with a lot of margin skips the easy resolutions (up to about 45% of its safety
+   budget, and at most 2.5 times the last size). Close to the budget the steps shrink, and when the next
+   resolution does not fit, one intermediate size is tried. Later probes run a single step.
 4. **Stop at the first limit:**
    - `max_mp` reached;
    - **memory guard**: the next size is predicted to need more activation memory than the safe budget (see
@@ -279,34 +280,40 @@ catching it:
 #### Offloading to RAM (sizes that need more than your VRAM)
 
 A real generation can never use more VRAM than the GPU has. When weights + activations need more than the VRAM that is
-free once the models are unloaded, the overflow is pushed into system RAM and the generation gets much slower (a cliff,
-not a smooth slowdown). For sizes that were not run, the report therefore:
+free once the models are unloaded, the weights that no longer fit are offloaded to system RAM and streamed back block
+by block, and the generation gets much slower (a cliff, not a smooth slowdown).
 
-- **caps the VRAM** at your GPU's VRAM (shown as `≈15.9 GB (full)`), instead of the theoretical need;
+The benchmark stops before the hardware is completely full. Above a safety ceiling (free VRAM minus the 2 weight blocks
+being computed and a 0.7 GB margin) a probe is not run: an out-of-memory error there can crash ComfyUI. A real
+generation can go further by offloading, so those sizes stay in the table as `not run (safety)` with an estimated time,
+VRAM (`(full)`) and RAM. The estimate grows from the offload probes when `allow_offload` ran them, and falls back to the
+calibrated model otherwise. Sizes far above the probes are less reliable.
+
+For every size that needs more than the free VRAM, the report:
+
+- **caps the VRAM** at your GPU's VRAM (shown as `(full)`), instead of the theoretical need;
 - **adds the overflow to the RAM estimate** (and marks the size `not run (RAM)` if it would leave less than the RAM
   reserve);
-- **adds an offloading time penalty**: per model evaluation, `blocks x activation memory x 2 passes / host -> GPU
-  bandwidth`. The constant (`OFFLOAD_PASSES` in `estimator.py`) is calibrated on one real case (RTX 5080 16 GB, 19.5 GB
-  model, 15 s video: 0.88 MP in 8 min, 1.0 MP in 22-24 min instead of 10 min). Treat these times as an order of
-  magnitude, and please report real timings of offloaded sizes.
+- **adds an offloading time penalty** for the weights streamed back from RAM. Until `allow_offload` measures it,
+  this penalty is an estimate, and sizes far from the measured probes are less reliable.
 
 **Measuring it: `allow_offload`.** When the memory guard stops the ladder, this option runs up to **2 single-step
-probes** above it, only on sizes predicted to spill into RAM (never a size that would exceed RAM + VRAM):
+probes** just above it (never above the safety ceiling, where a probe can crash ComfyUI). Everything larger is then
+estimated from those two probes:
 
-- The first probe is the smallest size above the limit (smallest spill, shortest step). The second has at least 25% more
-  tokens, so the growth of the penalty can be seen.
+- The first probe is the smallest size above the limit (smallest spill, shortest step). The second is the next small
+  step (~4% more), so it stays near the limit: a larger jump can cross the safety ceiling and run out of memory.
 - A probe is skipped if its predicted step exceeds `step_max_duration`, does not fit the remaining `benchmark_max_duration`, or
   if the spill would take free RAM below the reserve.
 - Their status is `offloaded`: they never enter the compute fit (their time includes the spill). The extra time per
   evaluation (measured minus what compute alone predicts) replaces the calibrated constant: one probe scales it with the
   activation memory, two probes give the growth between them (never below linear). Probed sizes show
   `measured, offloaded to RAM`.
-- If a probe runs out of memory, the report says offloading is not available on this system (Sysmem Fallback disabled)
-  and the sizes above stay `not run`. Without the fallback the out-of-memory error can crash ComfyUI: leave the option off
-  unless you know the fallback is enabled.
+- The activation estimate can still be wrong. An out-of-memory error during a probe can crash ComfyUI (the process
+  aborts while the failed forward is freed, which the benchmark cannot catch). Leave the option off if you cannot
+  afford a crash.
 
-Offloaded sizes appear in the table with their (long) predicted time and `(full)` VRAM. Offloading relies on the NVIDIA
-*Sysmem Fallback Policy*; with *Prefer No Sysmem Fallback* these sizes run out of memory instead.
+Offloaded sizes appear in the table with their (long) predicted time and `(full)` VRAM.
 
 #### System RAM
 
@@ -362,8 +369,8 @@ of memory, lower it and close other GPU applications (browsers, games, other Com
 | `step_max_duration` | `300` | Longest single sampling step a probe may run, in seconds. |
 | `benchmark_max_duration` | `900` | Total time the benchmark may spend probing, in seconds (900 = 15 min). |
 | `ref_image_scaling` | `auto` | How reference images scale with the canvas: `match`, `fixed` or auto-detect. |
-| `max_vram_pct` | `95` | Memory safety limit (50-95). A size predicted to push VRAM use above this share is never probed. The default is 95: on an RTX 5080, 5 or 6 benchmarks at 95 ran without a single out-of-memory error. It is a theoretical limit, not a guarantee, and it depends on what else is in VRAM: if ComfyUI runs out of memory, lower it (for example to 82). |
-| `allow_offload` | `False` | When the memory limit is reached, run up to 2 single-step probes above it if they would only spill into system RAM (enough free RAM, time left in the budget). Gives **real offloading timings** instead of an estimate. **Risk:** it only works with the NVIDIA *Sysmem Fallback Policy* enabled; otherwise the probe runs out of memory and may crash ComfyUI. |
+| `max_vram_pct` | `95` | How far the benchmark may climb, from 50 to 95. Before each probe it predicts the activation memory of the next resolution and skips it when that prediction, plus the weights that must stay on the GPU, would pass this percentage of your VRAM. Lower it and the ladder stops sooner. A probe that still runs can fill the GPU: the percentage chooses which sizes are launched, it does not cap the VRAM of a size that was launched. Sizes above the limit stay in the table as estimates. |
+| `allow_offload` | `True` | When the memory limit is reached, run up to 2 single-step probes above it, on sizes whose weights are offloaded to RAM but whose activations are predicted to fit in VRAM (enough free RAM, time left in the budget). Gives **real offloading timings** instead of an estimate. **Risk:** the activation estimate can be wrong, and an out-of-memory error during such a probe may crash ComfyUI. |
 
 **Optional**
 

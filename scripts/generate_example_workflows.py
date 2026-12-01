@@ -200,18 +200,6 @@ def audio_enhance_workflow():
     w.save("H3_Toolkit_audio_enhance_compare.json")
 
 
-def hardware_info_workflow():
-    w = Workflow()
-    w.add("Note", (0, -220), (520, 170), [
-        "MiniMax H3 Toolkit: hardware info.\n\n"
-        "Run to get a summary of your GPU, VRAM, RAM, PyTorch and attention backend. Useful to paste in a bug report "
-        "or to compare machines.\n\n"
-        "Optional: connect a MODEL to also see the size of your weights. Disable 'measure_bandwidth' to skip the "
-        "RAM -> GPU copy test (a few seconds)."], "Read me", color=NOTE_COLOR)
-    w.add("MiniMaxH3HardwareInfo", (0, 0), (640, 520), [True], color=OURS_COLOR)
-    w.save("H3_Toolkit_hardware_info.json")
-
-
 def benchmark_workflow():
     w = Workflow()
     n = build_generation_chain(w)
@@ -221,12 +209,12 @@ def benchmark_workflow():
         "what your generation uses: same model (LoRAs included), same prompt/refs, same sampler and scheduler.\n"
         "Adjust the prompt, size and length (they give the aspect ratio and the duration), then run. It takes a few "
         "minutes (benchmark_max_duration). The report appears in the node.\n\n"
-        "Connect the video VAE to include the decode time. Tick allow_offload to also measure sizes that need "
-        "RAM offloading (see the README before doing so)."], "Read me", color=NOTE_COLOR)
+        "Connect the video VAE to include the decode time. allow_offload is on: up to 2 probes measure sizes that "
+        "need RAM offloading (see the README)."], "Read me", color=NOTE_COLOR)
     bench = w.add("MiniMaxH3ResolutionBenchmark", (1010, 20), (700, 760),
                   # target_duration_s, cfg, min_mp, max_mp, precision, step_max_duration, benchmark_max_duration,
                   # ref_image_scaling, max_vram_pct, allow_offload
-                  [0.0, 1.0, 0.2, 2.0, "standard", 300.0, 900.0, "auto", 95, False], color=OURS_COLOR)
+                  [0.0, 1.0, 0.2, 2.0, "standard", 300.0, 900.0, "auto", 95, True], color=OURS_COLOR)
     w.link(n["lora"], 0, bench, "model")
     w.link(n["i2v"], 0, bench, "positive")
     w.link(n["i2v"], 1, bench, "latent")
@@ -276,6 +264,5 @@ def generation_workflow():
 
 if __name__ == "__main__":
     audio_enhance_workflow()
-    hardware_info_workflow()
     benchmark_workflow()
     generation_workflow()

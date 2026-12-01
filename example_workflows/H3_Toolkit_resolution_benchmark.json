@@ -381,7 +381,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "MiniMax H3 Toolkit: resolution benchmark.\n\nThe benchmark runs REAL sampling steps with the exact model, sampler and sigmas you connect, so rebuild here what your generation uses: same model (LoRAs included), same prompt/refs, same sampler and scheduler.\nAdjust the prompt, size and length (they give the aspect ratio and the duration), then run. It takes a few minutes (benchmark_max_duration). The report appears in the node.\n\nConnect the video VAE to include the decode time. Tick allow_offload to also measure sizes that need RAM offloading (see the README before doing so)."
+        "MiniMax H3 Toolkit: resolution benchmark.\n\nThe benchmark runs REAL sampling steps with the exact model, sampler and sigmas you connect, so rebuild here what your generation uses: same model (LoRAs included), same prompt/refs, same sampler and scheduler.\nAdjust the prompt, size and length (they give the aspect ratio and the duration), then run. It takes a few minutes (benchmark_max_duration). The report appears in the node.\n\nConnect the video VAE to include the decode time. allow_offload is on: up to 2 probes measure sizes that need RAM offloading (see the README)."
       ],
       "title": "Read me",
       "color": "#432",
@@ -467,7 +467,7 @@
         900.0,
         "auto",
         95,
-        false
+        true
       ],
       "color": "#323",
       "bgcolor": "#535"
