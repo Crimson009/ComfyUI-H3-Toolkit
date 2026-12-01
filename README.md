@@ -358,8 +358,7 @@ of memory, lower it and close other GPU applications (browsers, games, other Com
 |---|---|---|
 | `model` | - | Model used for generation (after LoRAs and patches). |
 | `positive` | - | Positive conditioning of the H3 conditioning node. |
-| `latent` | - | Latent output of the same node (gives aspect ratio and default duration). |
-| `target_duration_s` | `0` | Video duration to plan for. `0` = duration of the latent. |
+| `latent` | - | Latent output of the same node. Gives the aspect ratio and the duration (frame count) the benchmark plans for. |
 | `sampler` | - | `SAMPLER` of your real generation (e.g. KSamplerSelect). Connection only, no value shown. |
 | `sigmas` | - | `SIGMAS` of your real generation (e.g. BasicScheduler). The number of steps is the number of sigmas - 1, so a turbo LoRA's 6 or 8 steps are picked up automatically. Connection only. |
 | `cfg` | `1.0` | CFG of your real generation. Anything other than 1.0 roughly doubles the cost per step. |

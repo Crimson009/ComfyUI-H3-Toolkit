@@ -344,9 +344,7 @@ class MiniMaxH3ResolutionBenchmark:
             "required": {
                 "model": ("MODEL", {"tooltip": "The exact model the generation uses (after LoRAs / ModelSamplingMiniMaxH3 / patches)."}),
                 "positive": ("CONDITIONING", {"tooltip": "Positive output of MiniMax H3 Reference to Video / Image to Video (prompt + refs + keyframes)."}),
-                "latent": ("LATENT", {"tooltip": "Latent output of the same node: gives the aspect ratio and default duration."}),
-                "target_duration_s": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 60.0, "step": 0.5,
-                                                "tooltip": "Video duration to plan for. 0 = use the latent's length."}),
+                "latent": ("LATENT", {"tooltip": "Latent output of the same node: gives the aspect ratio and the duration."}),
                 "sampler": ("SAMPLER", {"tooltip": "SAMPLER of your real generation (e.g. KSamplerSelect output)."}),
                 "sigmas": ("SIGMAS", {"tooltip": "SIGMAS of your real generation (e.g. BasicScheduler output). Their count gives the "
                                                  "number of steps (sigmas - 1), so a turbo LoRA's 6 or 8 steps is picked up automatically."}),
@@ -392,7 +390,7 @@ class MiniMaxH3ResolutionBenchmark:
                    "kernel is timed at every target length, and the time of every size is predicted for a target "
                    "duration. The report lists each size with its time, VRAM and RAM.")
 
-    def run(self, model, positive, latent, sampler, sigmas, target_duration_s, cfg, min_mp, max_mp,
+    def run(self, model, positive, latent, sampler, sigmas, cfg, min_mp, max_mp,
             precision, step_max_duration, benchmark_max_duration, ref_image_scaling, max_vram_pct=95,
             allow_offload=True, negative=None, vae=None):
         t_start = time.perf_counter()
@@ -411,8 +409,7 @@ class MiniMaxH3ResolutionBenchmark:
         lat_t, lat_h, lat_w = _split_latent(latent)
         width0, height0 = lat_w * 16, lat_h * 16
         aspect = width0 / height0
-        orig_frames = est.frames_from_latent_t(lat_t)
-        frames = est.frames_for_duration(target_duration_s) if target_duration_s > 0 else orig_frames
+        frames = est.frames_from_latent_t(lat_t)
         duration = frames / est.FPS
         negative = negative if negative is not None else positive
         growth, timed_steps = PRECISION[precision]
@@ -462,7 +459,7 @@ class MiniMaxH3ResolutionBenchmark:
         conservative_at = seq(native_wh)
 
         pbar = comfy.utils.ProgressBar(MAX_PROBES + 1)
-        runner = _ProbeRunner(model, positive, negative, cfg, sampler, sigmas, seed, orig_frames)
+        runner = _ProbeRunner(model, positive, negative, cfg, sampler, sigmas, seed, frames)
         # Headroom asked from dynamic VRAM: up to all the free VRAM (weights are then streamed). Not capped by
         # max_vram_pct, which only decides the sizes that are run: a lower cap lets weights stay next to the
         # activations, and a probe that fits at 95% runs out of memory at 85%.

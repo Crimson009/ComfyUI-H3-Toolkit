@@ -45,10 +45,6 @@ def temporal_shape(frame_count):
     return frame_count, video_latent_t(frame_count), round(frame_count / FPS * AUDIO_LATENT_FPS)
 
 
-def frames_for_duration(seconds):
-    return align_frame_count(round(seconds * FPS))
-
-
 def frame_rows(latent_h, latent_w):
     # the DiT patchifies each latent frame 2x2, rounding odd sizes up
     return ((latent_h + 1) // 2) * ((latent_w + 1) // 2)

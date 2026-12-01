@@ -458,7 +458,6 @@
         "Node name for S&R": "MiniMaxH3ResolutionBenchmark"
       },
       "widgets_values": [
-        0.0,
         1.0,
         0.2,
         2.0,

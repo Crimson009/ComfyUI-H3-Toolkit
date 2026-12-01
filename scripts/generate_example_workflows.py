@@ -212,9 +212,9 @@ def benchmark_workflow():
         "Connect the video VAE to include the decode time. allow_offload is on: up to 2 probes measure sizes that "
         "need RAM offloading (see the README)."], "Read me", color=NOTE_COLOR)
     bench = w.add("MiniMaxH3ResolutionBenchmark", (1010, 20), (700, 760),
-                  # target_duration_s, cfg, min_mp, max_mp, precision, step_max_duration, benchmark_max_duration,
+                  # cfg, min_mp, max_mp, precision, step_max_duration, benchmark_max_duration,
                   # ref_image_scaling, max_vram_pct, allow_offload
-                  [0.0, 1.0, 0.2, 2.0, "standard", 300.0, 900.0, "auto", 95, True], color=OURS_COLOR)
+                  [1.0, 0.2, 2.0, "standard", 300.0, 900.0, "auto", 95, True], color=OURS_COLOR)
     w.link(n["lora"], 0, bench, "model")
     w.link(n["i2v"], 0, bench, "positive")
     w.link(n["i2v"], 1, bench, "latent")
