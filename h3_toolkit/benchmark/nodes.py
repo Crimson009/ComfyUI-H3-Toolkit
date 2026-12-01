@@ -320,6 +320,7 @@ class MiniMaxH3HardwareInfo:
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("hardware_info",)
     FUNCTION = "run"
+    OUTPUT_NODE = True  # runs on its own, no preview node needed
     CATEGORY = "H3 Toolkit/benchmark"
     DESCRIPTION = "GPU / VRAM / RAM / attention backend summary of the machine running ComfyUI."
 
@@ -383,6 +384,7 @@ class MiniMaxH3ResolutionBenchmark:
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("report", "benchmark_json")
     FUNCTION = "run"
+    OUTPUT_NODE = True  # runs on its own, no preview node needed
     CATEGORY = "H3 Toolkit/benchmark"
     DESCRIPTION = ("Adaptive benchmark: a tiny scout probe gauges the GPU, then real sampling probes climb from min_mp "
                    "towards max_mp and stop at the first limit (memory, step time, benchmark budget). The attention "
