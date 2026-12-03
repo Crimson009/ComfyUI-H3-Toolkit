@@ -18,6 +18,7 @@ log = logging.getLogger("H3Toolkit")
 CATEGORIES = (
     "benchmark",  # hardware info + resolution benchmark
     "audio",      # soundtrack enhancement
+    "video",      # 360-degree turn video -> mosaic reference image
 )
 
 

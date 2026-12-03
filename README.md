@@ -7,6 +7,7 @@ A suite of ComfyUI nodes for MiniMax H3 workflows. New categories can be added o
 |---|---|---|
 | `H3 Toolkit/audio` | **MiniMax H3 Audio Enhance (Light)** | Cleans a generated soundtrack without any model: high-pass, spectral denoise, loudness (LUFS), peak limiter. |
 | `H3 Toolkit/audio` | **MiniMax H3 Audio Enhance (AI)** | Neural denoising (RNNoise or DeepFilterNet), then loudness and limiter. |
+| `H3 Toolkit/video` | **MiniMax H3 Video Mosaic** | Samples the frames of a short 360° turn into one grid image, to use as a single reference image. |
 | `H3 Toolkit/benchmark` | **MiniMax H3 Hardware Info** | Summary of your GPU, VRAM, RAM, PyTorch and attention backend. |
 | `H3 Toolkit/benchmark` | **MiniMax H3 Resolution Benchmark** | Real sampling probes with your own model, then the largest resolution your GPU can generate. |
 
@@ -164,6 +165,37 @@ The report is also displayed on the node.
   is useful. Its own `audio_fade_ms` option is the right tool for a click at the very start of the clip.
 - A light denoise (`0.2`-`0.4`) is usually enough. For speech with background music, prefer a low `strength`.
 - Upscaling the sample rate does not add information: `output_sample_rate` is only about compatibility.
+
+---
+
+## Video mosaic
+
+Turns a short video of a camera turning on the spot (one full 360° turn) into **one grid image** of its views. Send that
+image as a reference to MiniMax H3 instead of the video.
+
+Connect `Load Video` (or any node that outputs `IMAGE` frames) to `images`. The node samples N evenly spaced frames, one
+every 360 / N degrees, and tiles them in reading order (left to right, top to bottom).
+
+| Input | Default | Role |
+|---|---|---|
+| `images` | | The video frames, as a batch. |
+| `grid` | `3x3` | Rows x columns: `2x2`, `3x3`, `4x4`, `2x3`, `3x2`, `3x4`, `4x3`. More views cover the room better but each one is smaller. |
+| `tile_size` | `512` | Longest side of each view, in pixels. The frame aspect ratio is kept. |
+| `sharpness_window` | `3` | Frames searched on each side of a view's target frame. The sharpest well-exposed one is kept, so blurred frames are avoided. `0` = exact evenly spaced frames. A view moves by at most `window x 360 / total frames` degrees. |
+| `prompt` | empty | Optional. Only for scene details the images do not make clear (the shape of an object, a material...). |
+
+Outputs: `mosaic` (the grid image, to connect to a reference input) and `description`, a sentence explaining the layout
+(with your `prompt` appended if given). Connect it to the text prompt if the model needs to know that the image is a grid
+of views of one scene.
+
+The report on the node lists the frames used, the sizes, and any warning. The MiniMax H3 reference limits are checked:
+sides between 256 and 5760 px and a width/height ratio between 0.4 and 2.5. Some grids of 16:9 views exceed the ratio
+limit (for example `2x3`, 2.67:1): the warning tells you to pick another grid.
+
+Notes:
+- The clip should be a single full turn with the camera fixed in position. A video that starts or stops in the middle of
+  the turn shifts the views.
+- A video that is not a 360° turn still produces a grid of evenly spaced frames.
 
 ---
 
@@ -479,7 +511,10 @@ h3_toolkit/audio/pipeline.py      the two enhancement pipelines and their report
 h3_toolkit/audio/dsp.py           high-pass, spectral denoise, limiter, resample (NumPy / SciPy)
 h3_toolkit/audio/loudness.py      ITU-R BS.1770-4 integrated loudness (LUFS)
 h3_toolkit/audio/backends.py      optional neural denoisers (RNNoise, DeepFilterNet)
+h3_toolkit/video/nodes.py         Video Mosaic node
+h3_toolkit/video/mosaic.py        frame sampling, tiling, reference limits and description (NumPy)
 tests/test_audio.py               audio tests
+tests/test_video.py               video mosaic tests
 example_workflows/                example workflows (listed in ComfyUI's template browser)
 scripts/generate_example_workflows.py  generates example_workflows/*.json
 ```
