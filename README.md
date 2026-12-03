@@ -171,18 +171,26 @@ The report is also displayed on the node.
 
 ## Video mosaic
 
-Turns a short video of a camera turning on the spot (one full 360° turn) into **one grid image** of its views. Send that
-image as a reference to MiniMax H3 instead of the video.
+Turns a short video of a camera turning on the spot into **one grid image** of its views. Send that image as a reference
+to MiniMax H3 instead of the video.
 
-Connect `Load Video` to `Get Video Components`, then its `images` output to `images`. The node samples N evenly spaced frames, one
-every 360 / N degrees, and tiles them in reading order (left to right, top to bottom).
+Connect `Load Video` to `Get Video Components`, then its `images` output to `images`. The node samples N frames and tiles
+them in reading order (left to right, top to bottom). Two kinds of turn are supported:
+
+- **Start to end** (default): the clip goes from the start view to the end view, e.g. 0° to 270°. The first and last
+  frames are used exactly, and the views in between are spread evenly.
+- **Full turn** (`loop` on): one 360° turn that comes back to the start view. The last frame is dropped, since it repeats
+  the first one.
 
 | Input | Default | Role |
 |---|---|---|
 | `images` | | The video frames, as a batch. |
 | `grid` | `2x2` | Rows x columns: `2x2`, `3x3`, `4x4`, `2x3`, `3x2`, `3x4`, `4x3`. More views cover the room better but each one is smaller. |
 | `tile_size` | `512` | Longest side of each view, in pixels. The frame aspect ratio is kept. |
-| `sharpness_window` | `3` | Frames searched on each side of a view's target frame. The sharpest well-exposed one is kept, so blurred frames are avoided. `0` = exact evenly spaced frames. A view moves by at most `window x 360 / total frames` degrees. |
+| `sharpness_window` | `3` | Frames searched on each side of a view's target frame. The sharpest well-exposed one is kept, so blurred frames are avoided. `0` = exact evenly spaced frames. A view moves by at most `window x rotation / frames` degrees. |
+| `rotation_degrees` | `270` | Total angle the camera turns during the clip. Used to report the approximate angle of each view. |
+| `loop` | off | Off: start to end. On: a full 360° turn back to the start view. |
+
 Outputs: `mosaic` (the grid image, to connect to a reference input) and `description`, a sentence explaining the layout.
 Connect it to the text prompt if the model needs to know that the image is a grid of views of one scene.
 
@@ -191,9 +199,9 @@ sides between 256 and 5760 px and a width/height ratio between 0.4 and 2.5. Some
 limit (for example `2x3`, 2.67:1): the warning tells you to pick another grid.
 
 Notes:
-- The clip should be a single full turn with the camera fixed in position. A video that starts or stops in the middle of
-  the turn shifts the views.
-- A video that is not a 360° turn still produces a grid of evenly spaced frames.
+- The camera must stay fixed in position and turn at a constant speed. A video that starts or stops in the middle of the
+  turn shifts the views. The report lists the approximate angle of each view, so you can check it.
+- With a faster turn, frames are further apart and more blurred: lower `sharpness_window` to 2 for a short clip.
 
 ### Recommended MiniMax H3 video for this node
 
@@ -201,7 +209,7 @@ Generate the turn with MiniMax H3, then connect the result to `Load Video` and `
 as models usually follow English prompts better:
 
 ```
-Static camera fixed on a tripod at one point in the room, slowly and steadily rotating on its vertical axis for exactly one full 360-degree turn, panning from left to right. Pure rotation only: the camera does not move, no dolly, no tracking, no zoom, no tilt. Constant angular speed, smooth and continuous, no acceleration, no pause. The scene stays exactly the same throughout: same objects, same layout, same lighting, same colors, no objects appearing or disappearing. Sharp focus everywhere, no motion blur, no camera shake. The turn ends back at the starting view. No cuts, no fades, no text, no watermark.
+Static camera fixed on a tripod at one point in the room. Start completely still at the starting view (0 degrees) for about 0.3 seconds. The first rotation starts at about 0.3 seconds: perform one quick, continuous, smooth 90 degree clockwise rotation and reach exactly 90 degrees, then hold the 90 degree orientation completely still until the next rotation. The second rotation starts at about 1.7 seconds: perform one quick, continuous, smooth 90 degree clockwise rotation and reach exactly 180 degrees, then hold the 180 degree orientation completely still until the next rotation. The third rotation starts at about 3.0 seconds: perform one quick, continuous, smooth 90 degree clockwise rotation and reach exactly 270 degrees, then hold the 270 degree orientation completely still until the end. Pure rotation only: the camera does not move, no dolly, no tracking, no zoom, no tilt. The camera never returns to the starting view. The scene stays exactly the same throughout: same objects, same layout, same lighting, same colors, no objects appearing or disappearing. Sharp focus everywhere, no camera shake. No cuts, no fades, no text, no watermark.
 ```
 
 | Setting | Value | Why |
@@ -209,11 +217,29 @@ Static camera fixed on a tripod at one point in the room, slowly and steadily ro
 | Mode | image-to-video, with a photo of the room as `first_frame` | Anchors the scene on a precise image. |
 | Aspect ratio | `16:9` | The tiles stay 16:9, and so does a `2x2` grid. |
 | Resolution | `768P` | The node scales each view to `tile_size` (512 px by default), so 2K adds nothing and costs more. |
-| Duration | `10` s (useful range 8 to 12 s) | 36° per second, about 90° per view in a `2x2` grid: slow enough to limit blur. |
+| Duration | `4` s (the minimum for MiniMax H3) | Three quick 90° rotations, separated by still holds, fit in 4 s (see the timing below). The four views of a `2x2` grid are 90° apart. |
 
-A turn of 4 to 6 s is too fast: blur increases and the frames are too far apart. At 15 s the scene may drift.
+The rotations are timed so that the frames sampled by the node (0, 1.3, 2.6 and 4.0 s at 24 fps) fall on a still
+orientation, where the frame is sharp and the angle exact:
 
-To close the loop, you can set the same photo as `last_frame`. This is not tested yet, and the model may freeze the video on that frame.
+| Time | Action | Angle |
+|---|---|---|
+| 0.0 – 0.3 s | still | 0° |
+| 0.3 – 0.8 s | rotation, 90° clockwise | 0° → 90° |
+| 0.8 – 1.7 s | still (covers 1.3 s) | 90° |
+| 1.7 – 2.2 s | rotation, 90° clockwise | 90° → 180° |
+| 2.2 – 3.0 s | still (covers 2.6 s) | 180° |
+| 3.0 – 3.5 s | rotation, 90° clockwise | 180° → 270° |
+| 3.5 – 4.0 s | still (covers 4.0 s) | 270° |
+
+Each rotation lasts about 0.5 s, which is roughly 180° per second. The times are approximate: the model may not follow them
+exactly, so check the mosaic and the angles in the node's report.
+
+A 3 s clip is not possible with MiniMax H3, whose duration goes from 4 to 15 s. With a 15 s clip the scene may drift, and
+the turn is slower than needed. With a 4 s clip, set `sharpness_window` to 2 to limit the shift of each view.
+
+To use the full 360° turn instead, set `loop` on and `rotation_degrees` to 360, and describe a turn that ends back at the
+starting view.
 
 ---
 

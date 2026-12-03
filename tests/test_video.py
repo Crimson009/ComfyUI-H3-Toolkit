@@ -128,6 +128,44 @@ class SelectViewsTests(unittest.TestCase):
         self.assertLessEqual(chosen[-1], 19)
 
 
+class StartToEndTests(unittest.TestCase):
+    def test_indices_include_first_and_last_frame(self):
+        self.assertEqual(mosaic.view_indices(10, 4, loop=False), [0, 3, 6, 9])
+
+    def test_single_frame_clip(self):
+        self.assertEqual(mosaic.view_indices(1, 4, loop=False), [0, 0, 0, 0])
+
+    def test_end_views_are_exact_and_middle_views_are_searched(self):
+        def quality(i):
+            return (1.0 if i == 4 else 0.0), True
+        chosen = mosaic.select_views(10, 4, 2, quality, loop=False)
+        self.assertEqual(chosen[0], 0)
+        self.assertEqual(chosen[-1], 9)
+        self.assertEqual(chosen[1], 4)
+
+    def test_middle_view_never_takes_the_last_frame(self):
+        def quality(i):
+            return (1.0 if i == 9 else 0.0), True  # the sharpest frame is the end frame
+        chosen = mosaic.select_views(10, 4, 3, quality, loop=False)
+        self.assertEqual(chosen[-1], 9)
+        self.assertLess(chosen[2], 9)
+        self.assertEqual(chosen, sorted(set(chosen)))
+
+    def test_angles_for_a_270_degree_turn(self):
+        indices = mosaic.view_indices(10, 4, loop=False)
+        angles = mosaic.view_angles(indices, 10, 270, loop=False)
+        self.assertEqual([round(a) for a in angles], [0, 90, 180, 270])
+
+    def test_angles_for_a_full_loop(self):
+        indices = mosaic.view_indices(8, 4, loop=True)
+        angles = mosaic.view_angles(indices, 8, 360, loop=True)
+        self.assertEqual([round(a) for a in angles], [0, 90, 180, 270])
+
+    def test_degrees_per_frame(self):
+        self.assertAlmostEqual(mosaic.degrees_per_frame(10, 270, loop=False), 30.0)
+        self.assertAlmostEqual(mosaic.degrees_per_frame(8, 360, loop=True), 45.0)
+
+
 class TileAndComposeTests(unittest.TestCase):
     def test_tile_size_keeps_aspect_and_does_not_upscale(self):
         self.assertEqual(mosaic.tile_size(1080, 1920, 512), (288, 512))
@@ -183,7 +221,7 @@ class NodeTests(unittest.TestCase):
     def test_output_shape_and_frame_choice(self):
         node = nodes.MiniMaxH3VideoMosaic()
         clip = self._clip(24)
-        image, description = node.run(clip, "2x2", 32, sharpness_window=0)["result"]
+        image, description = node.run(clip, "2x2", 32, sharpness_window=0, loop=True)["result"]
         self.assertEqual(tuple(image.shape), (1, 2 * 18, 2 * 32, 3))
         self.assertIn("2x2 grid of 4 views", description)
 
@@ -199,14 +237,31 @@ class NodeTests(unittest.TestCase):
         yy, xx = torch.meshgrid(torch.arange(64), torch.arange(112), indexing="ij")
         clip[2] = ((yy + xx) % 2).float().unsqueeze(-1).expand(64, 112, 3)  # sharp checkerboard, all else flat
         node = nodes.MiniMaxH3VideoMosaic()
-        report = node.run(clip, "2x2", 32, sharpness_window=2)["ui"]["text"][0]
+        report = node.run(clip, "2x2", 32, sharpness_window=2, loop=True)["ui"]["text"][0]
         # targets 0, 6, 12, 18: frame 2 wins the window of view 0, the others are flat and keep the first frame
         self.assertIn("Frames used: 2, 4, 10, 16", report)
 
     def test_window_zero_reports_exact_frames(self):
         node = nodes.MiniMaxH3VideoMosaic()
-        report = node.run(self._clip(24), "2x2", 32, sharpness_window=0)["ui"]["text"][0]
+        report = node.run(self._clip(24), "2x2", 32, sharpness_window=0, loop=True)["ui"]["text"][0]
         self.assertIn("Frames used: 0, 6, 12, 18", report)
+
+    def test_start_to_end_is_the_default(self):
+        node = nodes.MiniMaxH3VideoMosaic()
+        report = node.run(self._clip(10), "2x2", 32, sharpness_window=0)["ui"]["text"][0]
+        self.assertIn("Frames used: 0, 3, 6, 9", report)
+        self.assertIn("Approximate view angles: 0, 90, 180, 270 degrees", report)
+
+    def test_start_to_end_keeps_first_and_last_frame_with_window(self):
+        node = nodes.MiniMaxH3VideoMosaic()
+        clip = torch.full((10, 64, 112, 3), 0.5)
+        yy, xx = torch.meshgrid(torch.arange(64), torch.arange(112), indexing="ij")
+        clip[4] = ((yy + xx) % 2).float().unsqueeze(-1).expand(64, 112, 3)  # sharp frame inside the window of view 1
+        report = node.run(clip, "2x2", 32, sharpness_window=2)["ui"]["text"][0]
+        frames = report.split("Frames used: ")[1].split("\n")[0].split(", ")
+        self.assertEqual(frames[0], "0")
+        self.assertEqual(frames[-1], "9")
+        self.assertEqual(frames[1], "4")
 
     def test_default_grid_is_2x2(self):
         inputs = nodes.MiniMaxH3VideoMosaic.INPUT_TYPES()

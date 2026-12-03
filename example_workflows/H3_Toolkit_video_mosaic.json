@@ -24,7 +24,7 @@
         "Node name for S&R": "Note"
       },
       "widgets_values": [
-        "MiniMax H3 Toolkit: video mosaic.\n\n1. Pick a short video of one full 360 degree turn of the camera in Load Video.\n2. Choose the grid (2x2 by default) and the sharpness window, then run.\n3. Use the mosaic image as the reference for MiniMax H3 instead of the video.\nThe description output explains the layout. Needs no model."
+        "MiniMax H3 Toolkit: video mosaic.\n\n1. Pick a short video of the camera turning on the spot in Load Video (by default the clip goes from the start view to the end view, e.g. 0 to 270 degrees; turn on loop for a full 360 turn).\n2. Set the grid (2x2 by default), the rotation in degrees and the sharpness window, then run.\n3. Use the mosaic image as the reference for MiniMax H3 instead of the video.\nThe description output explains the layout. Needs no model."
       ],
       "title": "Read me",
       "color": "#432",
@@ -124,7 +124,7 @@
       ],
       "size": [
         320,
-        200
+        260
       ],
       "flags": {},
       "order": 3,
@@ -160,7 +160,9 @@
       "widgets_values": [
         "2x2",
         512,
-        3
+        3,
+        270,
+        false
       ],
       "color": "#323",
       "bgcolor": "#535"
