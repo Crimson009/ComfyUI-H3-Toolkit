@@ -166,17 +166,9 @@ class ReferenceLimitTests(unittest.TestCase):
 
 
 class DescribeTests(unittest.TestCase):
-    def test_without_prompt(self):
+    def test_describes_the_grid(self):
         text = mosaic.describe(3, 3)
         self.assertIn("3x3 grid of 9 views", text)
-        self.assertNotIn("Scene details", text)
-
-    def test_with_prompt(self):
-        text = mosaic.describe(2, 2, "  a round table in the centre  ")
-        self.assertIn("Scene details: a round table in the centre", text)
-
-    def test_blank_prompt_is_ignored(self):
-        self.assertEqual(mosaic.describe(2, 2, "   "), mosaic.describe(2, 2))
 
 
 @unittest.skipIf(torch is None, "torch is not installed")
@@ -202,11 +194,6 @@ class NodeTests(unittest.TestCase):
             tile = image[0, r * 18:(r + 1) * 18, c * 32:(c + 1) * 32]
             self.assertAlmostEqual(float(tile.mean()), frame / 24, places=2)
 
-    def test_prompt_reaches_description(self):
-        node = nodes.MiniMaxH3VideoMosaic()
-        _, description = node.run(self._clip(9), "3x3", 32, sharpness_window=0, prompt="a red car")["result"]
-        self.assertIn("a red car", description)
-
     def test_sharpest_frame_is_picked_by_the_node(self):
         clip = torch.full((24, 64, 112, 3), 0.5)
         yy, xx = torch.meshgrid(torch.arange(64), torch.arange(112), indexing="ij")
@@ -221,10 +208,15 @@ class NodeTests(unittest.TestCase):
         report = node.run(self._clip(24), "2x2", 32, sharpness_window=0)["ui"]["text"][0]
         self.assertIn("Frames used: 0, 6, 12, 18", report)
 
-    def test_default_grid_is_3x3(self):
-        spec = nodes.MiniMaxH3VideoMosaic.INPUT_TYPES()["required"]["grid"][1]
-        self.assertEqual(spec["default"], "3x3")
-        self.assertIn("3x3", nodes.MiniMaxH3VideoMosaic.INPUT_TYPES()["required"]["grid"][0])
+    def test_default_grid_is_2x2(self):
+        inputs = nodes.MiniMaxH3VideoMosaic.INPUT_TYPES()
+        self.assertEqual(inputs["required"]["grid"][1]["default"], "2x2")
+        self.assertIn("2x2", inputs["required"]["grid"][0])
+
+    def test_no_prompt_input(self):
+        inputs = nodes.MiniMaxH3VideoMosaic.INPUT_TYPES()
+        self.assertNotIn("prompt", inputs.get("required", {}))
+        self.assertNotIn("prompt", inputs.get("optional", {}))
 
     def test_single_frame_warns(self):
         node = nodes.MiniMaxH3VideoMosaic()

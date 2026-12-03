@@ -23,6 +23,7 @@ ComfyUI under **Workflow > Browse Templates > ComfyUI-H3-Toolkit**, or drag a `.
 | `H3_Toolkit_audio_enhance_compare` | Load a clip and compare the original, the **Light** result and the **AI** result side by side. Needs no model. |
 | `H3_Toolkit_resolution_benchmark` | A MiniMax H3 setup (model, LoRA, text encoder, prompt, sampler, scheduler) feeding the **Resolution Benchmark**. |
 | `H3_Toolkit_generation_with_audio_enhance` | A complete MiniMax H3 generation with **Audio Enhance (Light)** between `VAE Decode Audio` and `Create Video`. |
+| `H3_Toolkit_video_mosaic` | Load a 360° turn video, build the **Video Mosaic** grid and preview it with its description. Needs no model. |
 
 The toolkit's nodes are purple in these workflows. The generation and benchmark workflows use the models of the official
 MiniMax H3 setup (diffusion model, Qwen3-VL text encoder, video and audio VAEs, and the 8-step Turbo LoRA). If a file is
@@ -173,20 +174,17 @@ The report is also displayed on the node.
 Turns a short video of a camera turning on the spot (one full 360° turn) into **one grid image** of its views. Send that
 image as a reference to MiniMax H3 instead of the video.
 
-Connect `Load Video` (or any node that outputs `IMAGE` frames) to `images`. The node samples N evenly spaced frames, one
+Connect `Load Video` to `Get Video Components`, then its `images` output to `images`. The node samples N evenly spaced frames, one
 every 360 / N degrees, and tiles them in reading order (left to right, top to bottom).
 
 | Input | Default | Role |
 |---|---|---|
 | `images` | | The video frames, as a batch. |
-| `grid` | `3x3` | Rows x columns: `2x2`, `3x3`, `4x4`, `2x3`, `3x2`, `3x4`, `4x3`. More views cover the room better but each one is smaller. |
+| `grid` | `2x2` | Rows x columns: `2x2`, `3x3`, `4x4`, `2x3`, `3x2`, `3x4`, `4x3`. More views cover the room better but each one is smaller. |
 | `tile_size` | `512` | Longest side of each view, in pixels. The frame aspect ratio is kept. |
 | `sharpness_window` | `3` | Frames searched on each side of a view's target frame. The sharpest well-exposed one is kept, so blurred frames are avoided. `0` = exact evenly spaced frames. A view moves by at most `window x 360 / total frames` degrees. |
-| `prompt` | empty | Optional. Only for scene details the images do not make clear (the shape of an object, a material...). |
-
-Outputs: `mosaic` (the grid image, to connect to a reference input) and `description`, a sentence explaining the layout
-(with your `prompt` appended if given). Connect it to the text prompt if the model needs to know that the image is a grid
-of views of one scene.
+Outputs: `mosaic` (the grid image, to connect to a reference input) and `description`, a sentence explaining the layout.
+Connect it to the text prompt if the model needs to know that the image is a grid of views of one scene.
 
 The report on the node lists the frames used, the sizes, and any warning. The MiniMax H3 reference limits are checked:
 sides between 256 and 5760 px and a width/height ratio between 0.4 and 2.5. Some grids of 16:9 views exceed the ratio
@@ -196,6 +194,26 @@ Notes:
 - The clip should be a single full turn with the camera fixed in position. A video that starts or stops in the middle of
   the turn shifts the views.
 - A video that is not a 360° turn still produces a grid of evenly spaced frames.
+
+### Recommended MiniMax H3 video for this node
+
+Generate the turn with MiniMax H3, then connect the result to `Load Video` and `Get Video Components`, and to the mosaic node. The prompt is in English,
+as models usually follow English prompts better:
+
+```
+Static camera fixed on a tripod at one point in the room, slowly and steadily rotating on its vertical axis for exactly one full 360-degree turn, panning from left to right. Pure rotation only: the camera does not move, no dolly, no tracking, no zoom, no tilt. Constant angular speed, smooth and continuous, no acceleration, no pause. The scene stays exactly the same throughout: same objects, same layout, same lighting, same colors, no objects appearing or disappearing. Sharp focus everywhere, no motion blur, no camera shake. The turn ends back at the starting view. No cuts, no fades, no text, no watermark.
+```
+
+| Setting | Value | Why |
+|---|---|---|
+| Mode | image-to-video, with a photo of the room as `first_frame` | Anchors the scene on a precise image. |
+| Aspect ratio | `16:9` | The tiles stay 16:9, and so does a `2x2` grid. |
+| Resolution | `768P` | The node scales each view to `tile_size` (512 px by default), so 2K adds nothing and costs more. |
+| Duration | `10` s (useful range 8 to 12 s) | 36° per second, about 90° per view in a `2x2` grid: slow enough to limit blur. |
+
+A turn of 4 to 6 s is too fast: blur increases and the frames are too far apart. At 15 s the scene may drift.
+
+To close the loop, you can set the same photo as `last_frame`. This is not tested yet, and the model may freeze the video on that frame.
 
 ---
 

@@ -17,10 +17,10 @@ class MiniMaxH3VideoMosaic:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "images": ("IMAGE", {"tooltip": "The video as a batch of frames, e.g. the output of Load Video. Its frames "
-                                                "should cover one full turn of the camera."}),
-                "grid": (list(mosaic.GRID_PRESETS), {"default": "3x3",
-                         "tooltip": "Rows x columns of the sheet. 3x3 gives 9 views, one every 40 degrees. The views are "
+                "images": ("IMAGE", {"tooltip": "The frames of the video: the images output of Get Video Components (after "
+                                                "Load Video). The frames should cover one full turn of the camera."}),
+                "grid": (list(mosaic.GRID_PRESETS), {"default": "2x2",
+                         "tooltip": "Rows x columns of the sheet. 2x2 gives 4 views, one every 90 degrees. The views are "
                                     "read left to right, top to bottom, in the order of the turn."}),
                 "tile_size": ("INT", {"default": 512, "min": 64, "max": 2048, "step": 8,
                               "tooltip": "Longest side of each view, in pixels. The frame aspect ratio is kept. "
@@ -31,11 +31,6 @@ class MiniMaxH3VideoMosaic:
                                                 "turn are avoided. A view moves by at most window x 360 / total frames degrees. "
                                                 "0 = use the exact evenly spaced frames."}),
             },
-            "optional": {
-                "prompt": ("STRING", {"multiline": True, "default": "",
-                           "tooltip": "Optional. Only for scene details the images do not make clear (the shape of an "
-                                      "object, a material...). It is added to the description output."}),
-            },
         }
 
     RETURN_TYPES = ("IMAGE", "STRING")
@@ -43,10 +38,10 @@ class MiniMaxH3VideoMosaic:
     FUNCTION = "run"
     CATEGORY = CATEGORY
     DESCRIPTION = ("Samples evenly spaced frames of a short video of a camera turning on the spot, and tiles them into one "
-                   "sheet to use as a single reference image. The description output explains the layout, with your "
-                   "prompt appended if given. No model is needed.")
+                   "sheet to use as a single reference image. The description output explains the layout. "
+                   "No model is needed.")
 
-    def run(self, images, grid, tile_size, sharpness_window=3, prompt=""):
+    def run(self, images, grid, tile_size, sharpness_window=3):
         rows, cols = mosaic.parse_grid(grid)
         n_views = rows * cols
         total = int(images.shape[0])
@@ -73,7 +68,7 @@ class MiniMaxH3VideoMosaic:
         sheet_h, sheet_w = sheet.shape[:2]
         report = self._report(grid, total, indices, (th, tw), (sheet_h, sheet_w), window)
         log.info("\n%s", report)
-        return {"ui": {"text": [report]}, "result": (out, mosaic.describe(rows, cols, prompt))}
+        return {"ui": {"text": [report]}, "result": (out, mosaic.describe(rows, cols))}
 
     @staticmethod
     def _report(grid, total, indices, tile, sheet, window):

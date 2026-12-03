@@ -128,10 +128,6 @@ def reference_issues(height, width):
     return issues
 
 
-def describe(rows, cols, prompt=""):
-    """Text for the STRING output: the description of the sheet, followed by the user's scene details if any."""
-    text = DESCRIPTION_BASE.format(rows=rows, cols=cols, views=rows * cols)
-    prompt = (prompt or "").strip()
-    if prompt:
-        text += " Scene details: " + prompt
-    return text
+def describe(rows, cols):
+    """Text for the STRING output: what the sheet is and how to read it."""
+    return DESCRIPTION_BASE.format(rows=rows, cols=cols, views=rows * cols)

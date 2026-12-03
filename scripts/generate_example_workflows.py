@@ -49,6 +49,11 @@ SPECS = {
     "CreateVideo": ([("images", "IMAGE", False), ("audio", "AUDIO", True)], [("VIDEO", "VIDEO")]),
     "SaveVideo": ([("video", "VIDEO", False)], []),
     "LoadAudio": ([], [("AUDIO", "AUDIO")]),
+    "LoadVideo": ([], [("VIDEO", "VIDEO")]),
+    "GetVideoComponents": ([("video", "VIDEO", False)], [("images", "IMAGE"), ("audio", "AUDIO"), ("fps", "FLOAT")]),
+    "PreviewImage": ([("images", "IMAGE", False)], []),
+    "PreviewAny": ([("source", "STRING", False)], []),
+    "MiniMaxH3VideoMosaic": ([("images", "IMAGE", False)], [("mosaic", "IMAGE"), ("description", "STRING")]),
     "PreviewAudio": ([("audio", "AUDIO", False)], []),
     "Note": ([], []),
     "MiniMaxH3AudioEnhanceLight": ([("audio", "AUDIO", False)], [("audio", "AUDIO"), ("report", "STRING")]),
@@ -60,7 +65,8 @@ SPECS = {
                                       ("vae", "VAE", True)],
                                      [("report", "STRING"), ("benchmark_json", "STRING")]),
 }
-OURS = {"MiniMaxH3AudioEnhanceLight", "MiniMaxH3AudioEnhanceAI", "MiniMaxH3HardwareInfo", "MiniMaxH3ResolutionBenchmark"}
+OURS = {"MiniMaxH3AudioEnhanceLight", "MiniMaxH3AudioEnhanceAI", "MiniMaxH3HardwareInfo", "MiniMaxH3ResolutionBenchmark",
+        "MiniMaxH3VideoMosaic"}
 
 
 class Workflow:
@@ -200,6 +206,26 @@ def audio_enhance_workflow():
     w.save("H3_Toolkit_audio_enhance_compare.json")
 
 
+def video_mosaic_workflow():
+    w = Workflow()
+    w.add("Note", (0, -250), (560, 200), [
+        "MiniMax H3 Toolkit: video mosaic.\n\n"
+        "1. Pick a short video of one full 360 degree turn of the camera in Load Video.\n"
+        "2. Choose the grid (2x2 by default) and the sharpness window, then run.\n"
+        "3. Use the mosaic image as the reference for MiniMax H3 instead of the video.\n"
+        "The description output explains the layout. Needs no model."], "Read me", color=NOTE_COLOR)
+    load = w.add("LoadVideo", (0, 40), (340, 130), ["example.mp4", None], "Turn video (360 degrees)")
+    comps = w.add("GetVideoComponents", (420, 40), (280, 110), [], "Frames")
+    mosaic = w.add("MiniMaxH3VideoMosaic", (760, 40), (320, 200), ["2x2", 512, 3], color=OURS_COLOR)
+    prev = w.add("PreviewImage", (1140, 40), (460, 460), [], "Mosaic (reference image)")
+    desc = w.add("PreviewAny", (760, 300), (320, 150), [], "Description")
+    w.link(load, 0, comps, "video")
+    w.link(comps, 0, mosaic, "images")
+    w.link(mosaic, 0, prev, "images")
+    w.link(mosaic, 1, desc, "source")
+    w.save("H3_Toolkit_video_mosaic.json")
+
+
 def benchmark_workflow():
     w = Workflow()
     n = build_generation_chain(w)
@@ -266,3 +292,4 @@ if __name__ == "__main__":
     audio_enhance_workflow()
     benchmark_workflow()
     generation_workflow()
+    video_mosaic_workflow()
