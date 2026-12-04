@@ -22,9 +22,10 @@ class MiniMaxH3VideoMosaic:
                 "grid": (list(mosaic.GRID_PRESETS), {"default": "2x2",
                          "tooltip": "Rows x columns of the sheet. 2x2 gives 4 views: with a 270 degree turn, 0, 90, 180 and "
                                     "270 degrees. The views are read left to right, top to bottom, in the order of the turn."}),
-                "tile_size": ("INT", {"default": 512, "min": 64, "max": 2048, "step": 8,
-                              "tooltip": "Longest side of each view, in pixels. The frame aspect ratio is kept. "
-                                         "The sheet is grid x tile size, e.g. 2x2 with 512 gives about 1024 x 576 for 16:9."}),
+                "tile_size": ("INT", {"default": 1024, "min": 64, "max": 2048, "step": 8,
+                              "tooltip": "Set it to the width of your video (e.g. 864 for 0.4 MP, 1336 for 1 MP), so each view "
+                                         "keeps all the detail. A smaller value downscales the views and loses detail; a "
+                                         "larger one changes nothing, the node never upscales. The sheet is grid x tile size."}),
                 "sharpness_window": ("INT", {"default": 3, "min": 0, "max": 10, "step": 1,
                                      "tooltip": "Frames searched on each side of a view's target frame. The sharpest "
                                                 "well-exposed frame in that window is kept, so blurred frames during the "
