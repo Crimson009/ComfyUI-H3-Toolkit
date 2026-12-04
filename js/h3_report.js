@@ -7,6 +7,7 @@ const REPORT_NODES = {
     MiniMaxH3HardwareInfo: [640, 520],
     MiniMaxH3AudioEnhanceLight: [460, 460],
     MiniMaxH3AudioEnhanceAI: [460, 460],
+    MiniMaxH3VideoMosaic: [460, 300],
 };
 
 app.registerExtension({
